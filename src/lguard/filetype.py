@@ -283,8 +283,10 @@ def looks_encrypted(path: str, head: bytes) -> bool:
     alone."""
     if len(head) < 4096:
         return False
-    name = os.path.basename(path).lower()
-    parts = name.split(".")
+    name = os.path.basename(path)
+    if download_piece(name):
+        return False
+    parts = real_name(name).split(".")
     # A file packed or encoded on purpose says so in its last extension
     # (data.json.zst, notes.txt.bz2, archive.gz.base64): its content is meant
     # to look like that, whatever the name said before.
@@ -326,9 +328,40 @@ PACKED_EXT = {"gz", "gzip", "bz2", "xz", "zst", "zstd", "lz4", "lzma", "lz", "br
               "tgz", "tbz2", "txz", "base64", "b64", "uue", "uu", "hex"}
 
 
+# Download managers write a file as numbered pieces ("archive.tar.xz.$$8",
+# "video.mkv.part3", "set.zip.001"), or under a working name until it is
+# complete ("x.part", "x.crdownload", "x.!qB", "x.tmp"). A piece starts in
+# the middle of the stream, so it never has the header its name promises and
+# judging it by that name is a false alarm: a program fetching a tool as
+# "tool-3.1.tar.xz.$$8" pieces was taken for ransomware. A working
+# name is judged by the real name underneath it, so "report.docx.tmp" full of
+# ciphertext still counts.
+_PIECE = re.compile(r"(\$\$\d+|\.part\d+|\.\d{3})$")
+_WORKING = re.compile(r"\.(part|partial|crdownload|download|tmp|temp|!qb)$")
+
+
+def download_piece(name: str) -> bool:
+    """One numbered piece of a file being downloaded."""
+    return bool(_PIECE.search(name.lower()))
+
+
+def real_name(name: str) -> str:
+    """The name without a download manager's working extension."""
+    name = name.lower()
+    for _ in range(3):
+        stripped = _WORKING.sub("", name)
+        if stripped == name or "." not in stripped:
+            break
+        name = stripped
+    return name
+
+
 def promises_format(path: str) -> bool:
     """The name says this is a document, picture or other personal file."""
-    parts = os.path.basename(path).lower().split(".")
+    name = os.path.basename(path)
+    if download_piece(name):
+        return False
+    parts = real_name(name).split(".")
     return len(parts) > 1 and parts[-1] in _EXPECT
 
 

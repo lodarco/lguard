@@ -131,6 +131,20 @@ class Packed(unittest.TestCase):
             self.assertFalse(filetype.looks_encrypted(path, content[:65536]), path)
         # ... while ransomware's own extensions still are
         self.assertTrue(filetype.looks_encrypted("/h/report.docx.locked", os.urandom(70000)))
+
+    def test_download_pieces_and_working_names(self):
+        rnd = os.urandom(70000)
+        # numbered pieces start mid-stream: never "encrypted", never a personal file
+        for path in ("/h/.local/share/someapp/tools/tool-3.1.tar.xz.$$8",
+                     "/h/Downloads/movie.mkv.part3", "/h/Downloads/photos.zip.001", "/h/Downloads/report.docx.$$2"):
+            self.assertFalse(filetype.looks_encrypted(path, rnd[:65536]), path)
+            self.assertFalse(filetype.promises_format(path), path)
+        # a working name is judged by the real name underneath
+        self.assertTrue(filetype.looks_encrypted("/h/report.docx.tmp", rnd))
+        self.assertTrue(filetype.looks_encrypted("/h/report.docx.part", rnd))
+        self.assertFalse(filetype.looks_encrypted("/h/Downloads/photo.jpg.crdownload", b"\xff\xd8\xff\xe0" + rnd))
+        self.assertFalse(filetype.looks_encrypted("/h/Downloads/tools.tar.xz.part", rnd))
+        self.assertTrue(filetype.promises_format("/h/report.docx.tmp"))
         self.assertTrue(filetype.looks_encrypted("/h/photo.jpg.encrypted", os.urandom(70000)))
 
     def test_electron_app_caches_are_soft(self):
@@ -203,3 +217,12 @@ class Ransom(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoppedList(unittest.TestCase):
+    def test_status_lists_only_programs_that_are_still_suspended(self):
+        from lguard import api, ransom
+        me = {"pid": os.getpid(), "start": ransom._start_time(os.getpid()), "proc": "/bin/x"}
+        self.assertTrue(api._still_running(me))
+        self.assertFalse(api._still_running({**me, "start": "1"}))          # pid reused by another process
+        self.assertFalse(api._still_running({"pid": 2 ** 22 + 7, "start": "1", "proc": "/gone"}))

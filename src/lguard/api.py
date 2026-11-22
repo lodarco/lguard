@@ -265,7 +265,8 @@ class Api:
         return {
             "version": __version__,
             "scans": self.scans_active(),
-            "stopped": idx.meta_get("stopped") or [],
+            # only programs that are still suspended (one that ended since is not shown)
+            "stopped": [p for p in idx.meta_get("stopped") or [] if _still_running(p)],
             "rename_events": bool(d and d.names is not None),
             "category_modes": {k: self.cfg.mode_of(v[0]) if v else "downloads"
                                for k, v in self.cfg.categories.items()},
@@ -645,3 +646,9 @@ class Api:
                     self.user_scans.discard(uid)
         threading.Thread(target=run, daemon=True).start()
         return {"queued": path}
+
+
+def _still_running(p: dict) -> bool:
+    """A suspended program that is still the same process (one that ended since is not listed)."""
+    from .ransom import _start_time
+    return _start_time(p.get("pid", -1)) == p.get("start")

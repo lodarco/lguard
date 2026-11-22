@@ -1,5 +1,18 @@
 # Changes
 
+## 0.2.5
+
+- The ransomware shield raised a false alarm and suspended a program that
+  downloaded a tool as numbered pieces (`tool-3.1.tar.xz.$$8`). A piece
+  starts in the middle of the stream, so it never has the header its name
+  promises, and it was taken for an encrypted archive. Numbered download pieces (`.$$N`, `.partN`, `.001`)
+  are no longer judged as files, and a download manager's working name
+  (`.part`, `.partial`, `.crdownload`, `.download`, `.tmp`, `.temp`, `.!qB`)
+  is judged by the real name underneath it, so `report.docx.tmp` full of
+  ciphertext still counts.
+- `lguard status` and the app no longer list a suspended program after it
+  has ended.
+
 ## 0.2.4
 
 - The ransomware shield raised a false alarm and suspended a game: 0.2.3
