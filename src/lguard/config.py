@@ -116,6 +116,10 @@ class Config:
     # Every file gets a full SHA-256 (byte-by-byte inventory). >0 = files
     # above this size get a head/tail fingerprint instead (faster, weaker).
     hash_max: int = 0
+    # A changed file above this size is read at the idle disk priority, so
+    # that checking it never slows down what the person is doing (0 = every
+    # file at the ordinary priority).
+    calm_above: int = 1024 ** 3
     # Deep verification: bytes re-hashed per night, and the target age after
     # which every indexed file has been re-read at least once.
     verify_budget_bytes: int = 50 * 1024 ** 3

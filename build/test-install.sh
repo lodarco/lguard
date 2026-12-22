@@ -24,8 +24,12 @@ lguard scan /root/eicar.com /srv/plex /srv/downloads /etc/hostname || true
 echo "--- status"; lguard status
 echo "--- verify"; lguard verify
 echo "--- quarantine"; lguard quarantine list
+# the first full scan of a machine says that it runs at the ordinary priority; the next one does not
+echo "--- first full scan"; lguard sweep 2>&1 | grep -E "^sweep:" | cut -c1-110 > /tmp/sweep1.log; cat /tmp/sweep1.log
+lguard sweep 2>&1 | grep -E "^sweep:" | cut -c1-110 > /tmp/sweep2.log
+grep -q "first full scan" /tmp/sweep1.log && ! grep -q "first full scan" /tmp/sweep2.log && echo "first scan: told apart" > /tmp/first.ok
 test ! -e /root/eicar.com && test ! -e /srv/plex/Film/Codec.exe && test ! -e /srv/downloads/Movie.mp4.exe \
-  && test -e /srv/downloads/setup.exe && echo "RESULT: OK"
+  && test -e /srv/downloads/setup.exe && test -e /tmp/first.ok && echo "RESULT: OK"
 '
 
 smoke_common='

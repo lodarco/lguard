@@ -1,13 +1,14 @@
 """Scan one file: index check, content type, hash, heuristics, clamd, action."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import stat
 import time
 from dataclasses import dataclass
 
-from . import authenticode, filetype, quarantine
+from . import authenticode, filetype, ioprio, quarantine
 from .clamd import Clamd, ClamdError
 from .config import Config
 from .i18n import t
@@ -72,6 +73,7 @@ class Scanner:
         self._dbver = 0
         self._dbver_at = 0.0
         self.on_finding = None   # callback(Result) for the daemon / GUI
+        self.eager = False       # the first full scan of a machine: nothing is read at the idle class
         index.on_tamper = lambda table, detail: (
             index.event("tamper_record", f"{table}: {detail}"), self.tamper_alarm(table, detail))
 
@@ -147,7 +149,13 @@ class Scanner:
                 return Result(path, "skipped", detail="changed while opening")
             if soft and not filetype.is_program(os.pread(fd, 8, 0)):
                 return Result(path, "skipped", detail="cache or log data")
-            return self._scan_open(path, fd, fst, dbver, process, row=row, event=event)
+            # A big file is read at the idle disk class: it is checked just
+            # the same, but it never takes the disk from what the person is
+            # doing. Not a program being started (someone waits for it) and
+            # not during the first full scan of a machine.
+            quiet = cfg.calm_above and fst.st_size > cfg.calm_above and not started and not self.eager
+            with ioprio.calm() if quiet else contextlib.nullcontext():
+                return self._scan_open(path, fd, fst, dbver, process, row=row, event=event)
         finally:
             os.close(fd)
 

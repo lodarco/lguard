@@ -7,7 +7,7 @@ import os
 import sys
 
 from . import config as config_mod
-from . import decide, quarantine, vault
+from . import decide, ioprio, quarantine, vault
 from .clamd import Clamd
 from .freeze import freeze, unfreeze
 from . import index as index_mod
@@ -128,6 +128,25 @@ def _checked(fn):
     return run
 
 
+def is_first_scan(idx, only_priority: bool = False) -> bool:
+    """No full scan of this machine has ever finished."""
+    return not only_priority and idx.meta_get("last_sweep") is None
+
+
+def first_scan_priority(cfg):
+    """The first full scan of a machine runs at the ordinary priority, CPU
+    and disk, this program and the engine both: until it has finished most
+    of the machine has not been looked at. Every later check goes back to
+    the lowest. Returns what undo needs (None if the engine was not found)."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, 0)
+    except OSError:
+        pass
+    ioprio.put(ioprio.value(ioprio.BEST_EFFORT))
+    pid = Clamd(cfg.clamd_socket).peer_pid()
+    return (pid, ioprio.lift(pid)) if pid else None
+
+
 @_checked
 def cmd_sweep(cfg, args):
     _need_root()
@@ -149,7 +168,17 @@ def cmd_sweep(cfg, args):
     sw.report = True
     import signal
     signal.signal(signal.SIGTERM, lambda *_: setattr(sw, "stop", True))   # stop at a file boundary
-    stats = sw.full(only_priority=args.priority, deep=args.full)
+    lifted = None
+    if is_first_scan(idx, args.priority):
+        sw.scanner.eager = True
+        lifted = first_scan_priority(cfg)
+        idx.event("sweep_priority", "first full scan of this machine: ordinary priority")
+        print("sweep: first full scan of this machine, running at the ordinary priority")
+    try:
+        stats = sw.full(only_priority=args.priority, deep=args.full)
+    finally:
+        if lifted:
+            ioprio.settle(*lifted)
     seq, head = idx.ledger_head()
     vault.write_anchor(seq, head)
     idx.close()

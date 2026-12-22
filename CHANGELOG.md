@@ -1,5 +1,18 @@
 # Changes
 
+## 0.2.6
+
+- A big changed file no longer competes for the disk with what the person
+  is doing. Every new or changed file is read whole, and that was done at
+  the ordinary disk priority: one new file of 80 GB slowed everything else
+  on that disk for a quarter of an hour. A changed file above 1 GiB
+  (`calm_above`, 0 = off) is now read at the idle disk priority. It is
+  checked exactly as before; a program being started is never made to wait.
+- The first full scan of a machine runs at the ordinary priority, CPU and
+  disk, Lguard and its engine both: until it has finished, most of the
+  machine has not been looked at. Every later check (the nightly one, a
+  full disk scan from the app) runs at the lowest priority, as before.
+
 ## 0.2.5
 
 - The ransomware shield raised a false alarm and suspended a program that

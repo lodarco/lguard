@@ -129,7 +129,9 @@ in a root-only file instead (`lguard status` shows which).
 
 See [Download](#download) above. Installing the `lguard` package creates the sealed
 key, downloads signatures, starts protection and begins the first scan in the
-background at the lowest priority.
+background. That first scan runs at the ordinary priority, so that the machine
+is covered soon; every later check runs at the lowest priority, and a big
+changed file (above 1 GiB, `calm_above`) is read only when the disk is free.
 
 Settings are in `/etc/lguard/lguard.toml`. Folders chosen in the app
 (categories and their mode, folders the ransomware shield protects, folders

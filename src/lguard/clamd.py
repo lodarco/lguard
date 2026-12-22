@@ -66,6 +66,16 @@ class Clamd:
             raise ClamdError(f"clamd unreachable at {self.socket_path}: {e}") from e
         return s
 
+    def peer_pid(self) -> int | None:
+        """The process on the other end of the socket (the engine); None if
+        it cannot be told."""
+        try:
+            with self._connect() as s:
+                pid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        except (ClamdError, OSError, struct.error):
+            return None
+        return pid if pid > 0 else None
+
     def command(self, cmd: str) -> str:
         with self._connect() as s:
             s.sendall(b"z" + cmd.encode() + b"\0")
