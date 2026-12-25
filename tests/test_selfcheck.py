@@ -1,6 +1,7 @@
 """Lguard looking after itself: its own inventory must survive, a damaged
 one is replaced without losing the user's decisions, and odd files (holes,
 names that are not text) must not stop the service."""
+import errno
 import os
 import select
 import sqlite3
@@ -13,7 +14,7 @@ import unittest
 import util
 from util import FakeClamd, sandbox, tmpdir, write
 
-from lguard import config, daemon, index as index_mod, notify, scanner as scanner_mod
+from lguard import config, daemon, fanotify, index as index_mod, notify, scanner as scanner_mod
 from lguard.fanotify import Fanotify
 from lguard.index import FileRow, Index
 from lguard.scanner import Scanner, _digest
@@ -340,6 +341,94 @@ class Supervision(unittest.TestCase):
             self.assertTrue(os.path.exists(index_mod.broken_marker(daemon.INDEX_PATH)))
         finally:
             daemon.INDEX_PATH = old
+
+
+class VanishedFile(unittest.TestCase):
+    """The kernel opens the file of an event only when the event is read; a
+    file deleted by then fails the whole read. That must cost one event, not
+    the protection."""
+
+    def _listener(self, *answers):
+        """A listener without the kernel: each read gives the next answer."""
+        fan = object.__new__(Fanotify)
+        fan.fd, fan.kept, left = -1, [], list(answers)
+        fan.is_protected = lambda path, st: False
+        fan.protect = fan.mark = lambda *a, **k: None
+        fan.close = lambda: None
+
+        def read(fd, _n):
+            self.assertEqual(fd, -1)
+            x = left.pop(0)
+            if isinstance(x, int):
+                raise OSError(x, os.strerror(x))
+            return x
+        fanotify.os = _With(os, read=read)
+        self.addCleanup(setattr, fanotify, "os", os)
+        return fan, left
+
+    def _event(self, path):
+        fd = os.open(path, os.O_RDONLY)
+        m = fanotify._META
+        return m.pack(m.size, 3, 0, m.size, fanotify.FAN_CLOSE_WRITE, fd, os.getppid())
+
+    def test_the_event_of_a_vanished_file_is_skipped_and_the_next_one_read(self):
+        path = write(os.path.join(tmpdir(), "after.txt"), b"content")
+        fan, _ = self._listener(errno.ENOENT, errno.ESTALE, self._event(path))
+        self.assertEqual(list(fan.read()), [])
+        self.assertEqual(list(fan.read()), [])
+        self.assertEqual([(e[0], e[4]) for e in fan.read()], [(path, "write")])
+
+    def test_a_file_that_exists_but_does_not_open_is_left_to_the_next_check(self):
+        for code in (errno.EACCES, errno.EIO, errno.ENXIO):
+            fan, _ = self._listener(code)
+            self.assertEqual([e[2] for e in fan.read()], [True], os.strerror(code))
+
+    def test_a_broken_listener_still_restarts_the_service(self):
+        for code in (errno.EBADF, errno.EINVAL, errno.EMFILE):
+            fan, _ = self._listener(code)
+            with self.assertRaises(OSError):
+                list(fan.read())
+
+    def test_the_service_keeps_watching(self):
+        path = write(os.path.join(tmpdir(), "after.txt"), b"content")
+        fan, left = self._listener(errno.ENOENT, self._event(path))
+        d = daemon.Daemon.__new__(daemon.Daemon)
+        d.stop, d.names, d.fatal, d.threads, d.held = threading.Event(), None, None, [], {}
+        d.stats, d.own_pids, d.cfg, got = {"overflows": 0, "events": 0}, set(), config.Config(), []
+        d._watch = lambda *a, **k: []
+        d.note_error = lambda e: None
+        d._queue = lambda p, *a, **k: got.append(p)
+
+        class Poll:
+            def register(self, *a): pass
+            def poll(self, _ms):
+                if not left:
+                    d.stop.set()
+                return bool(left)
+        old = daemon.Fanotify, daemon.DirEvents, daemon.select
+        self.addCleanup(lambda: [setattr(daemon, n, v) for n, v in zip(("Fanotify", "DirEvents", "select"), old)])
+        daemon.Fanotify, daemon.select = (lambda: fan), _With(select, poll=Poll)
+
+        def none():
+            raise OSError(errno.EINVAL, "not here")
+        daemon.DirEvents = none
+        th = d._thread(d.reader, "reader")
+        th.start()
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertIsNone(d.fatal)
+        self.assertEqual(got, [path])
+
+
+class _With:
+    """A module with a few names replaced, for one importer only."""
+
+    def __init__(self, module, **names):
+        self.__dict__.update(names)
+        self._module = module
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
 
 
 class DeepCheck(unittest.TestCase):

@@ -1,5 +1,14 @@
 # Changes
 
+## 0.2.7
+
+- The protection no longer stops when a file disappears before Lguard gets
+  to it. The kernel reports such a file as an error of the whole listener,
+  the service took that for a broken one and restarted itself, and for that
+  time (10 to 35 seconds) nothing was watched. Now that one event is
+  skipped. A file that exists but could not be opened is left to the next
+  check of the disk.
+
 ## 0.2.6
 
 - A big changed file no longer competes for the disk with what the person

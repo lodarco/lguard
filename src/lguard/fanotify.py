@@ -53,6 +53,12 @@ _libc.fanotify_mark.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_uint64, ct
 _libc.open_by_handle_at.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
 
 
+# Errors of read() that are about the listener or this process, not about one file.
+_BROKEN = {errno.EBADF, errno.EFAULT, errno.EINVAL, errno.EMFILE, errno.ENFILE, errno.ENOMEM}
+# The file was deleted before its event was read (or there was nothing to read).
+_GONE = {errno.ENOENT, errno.ESTALE, errno.EAGAIN}
+
+
 class Fanotify:
     def __init__(self, unlimited_queue: bool = True):
         flags = FAN_CLASS_NOTIF | FAN_CLOEXEC | (FAN_UNLIMITED_QUEUE if unlimited_queue else 0)
@@ -121,8 +127,21 @@ class Fanotify:
     def read(self):
         """Yield (path | None, pid, overflow, first bytes, what) for each
         event, what = "write", "start" (a program being run) or both joined
-        by "+"; closes event fds."""
-        buf = os.read(self.fd, 256 * 1024)
+        by "+"; closes event fds.
+
+        The kernel opens the file of an event only now. When that fails, and
+        no other event was waiting in front of it, the whole read fails with
+        the error of that one file, and its event is used up. That is no
+        reason to stop: a file that is gone needs no check, and one that
+        could not be opened is left to the next sweep (an overflow)."""
+        try:
+            buf = os.read(self.fd, 256 * 1024)
+        except OSError as e:
+            if e.errno in _BROKEN:
+                raise
+            if e.errno not in _GONE:
+                yield None, 0, True, b"", ""
+            return
         off = 0
         while off + _META.size <= len(buf):
             event_len, vers, _r, mlen, mask, fd, pid = _META.unpack_from(buf, off)
