@@ -38,6 +38,70 @@ class Shield(unittest.TestCase):
             self.det.feed(os.path.join(self.home, f"p{i}.jpg"), "/usr/bin/rm", 98, "delete")
         self.assertEqual(self.alarms, [])
 
+    def test_a_flatpak_app_in_its_own_folder(self):
+        app = "org.example.Launcher"
+        own = os.path.join(self.home, ".var/app", app, "config")
+        def rewrite(folder, who, first):
+            for i in range(self.cfg.ransom_rewrite_files + 20):
+                p = util.write(os.path.join(folder, f"part{i}.bin"), os.urandom(4096))
+                self.known(p)
+                self.det.feed(p, "/usr/bin/python3.13", first + i, "write", who)
+        rewrite(own, app, 5000)
+        for i in range(self.cfg.ransom_combo_files + 5):            # clearing it is its own business too
+            p = os.path.join(own, f"old{i}.png")
+            self.known(p)
+            self.det.feed(p, "/usr/bin/python3.13", 5000, "delete", app)
+        self.assertEqual(self.alarms, [])
+        rewrite(os.path.join(self.home, "Documents"), app, 6000)     # outside its folder nothing is excused
+        self.assertEqual(len(self.alarms), 1)
+
+    def test_another_programs_folder_is_not_its_own(self):
+        other = os.path.join(self.home, ".var/app/org.example.Mail/data")
+        for i in range(self.cfg.ransom_rewrite_files):
+            p = util.write(os.path.join(other, f"m{i}.bin"), os.urandom(4096))
+            self.known(p)
+            self.det.feed(p, "/usr/bin/python3.13", 5000 + i, "write", "org.example.Launcher")
+        self.assertEqual(len(self.alarms), 1)
+
+    def test_documents_encrypted_inside_the_own_folder_still_count(self):
+        app = "org.example.Notes"
+        for i in range(self.cfg.ransom_suspect_files):
+            p = util.write(os.path.join(self.home, ".var/app", app, "data", f"n{i}.docx"), os.urandom(8192))
+            self.det.feed(p, "/app/bin/notes", 5000, "write", app)
+        self.assertEqual(len(self.alarms), 1)
+
+    def test_compressed_copies_in_a_build_folder(self):
+        target = os.path.join(self.home, "src/tool/target")
+        util.write(os.path.join(target, "CACHEDIR.TAG"), ransom.CACHE_TAG + b"\n# made by a build tool\n")
+        def build(known):
+            for i in range(self.cfg.ransom_suspect_files + 5):
+                p = util.write(os.path.join(target, "release/build/out", f"{i:064x}.txt"), os.urandom(8192))
+                if known:
+                    self.known(p)
+                self.det.feed(p, "/home/u/.toolchain/bin/compiler", 800)
+        build(known=False)
+        self.assertEqual(self.alarms, [])
+        build(known=True)                                            # files that were there, turned into noise
+        self.assertEqual(len(self.alarms), 1)
+
+    def test_a_cache_tag_does_not_open_the_home_folder(self):
+        util.write(os.path.join(self.home, "CACHEDIR.TAG"), ransom.CACHE_TAG)
+        util.write(os.path.join(self.home, "Documents", "CACHEDIR.TAG"), b"just a file with that name")
+        for i in range(self.cfg.ransom_suspect_files):
+            p = util.write(os.path.join(self.home, ["Documents", "Pictures"][i % 2], f"r{i}.docx"), os.urandom(8192))
+            self.det.feed(p, "/tmp/x/evil", 4242)
+        self.assertEqual(len(self.alarms), 1)
+
+    def test_a_cache_tag_does_not_hide_encrypt_and_delete(self):
+        docs = os.path.join(self.home, "Documents")
+        util.write(os.path.join(docs, "CACHEDIR.TAG"), ransom.CACHE_TAG)
+        for i in range(self.cfg.ransom_combo_files):
+            orig = os.path.join(docs, f"photo{i}.jpg")
+            self.known(orig)
+            self.det.feed(util.write(orig + ".locked", os.urandom(8192)), "/tmp/x/evil", 77)
+            self.det.feed(orig, "/tmp/x/evil", 77, "delete")
+        self.assertEqual(len(self.alarms), 1)
+
     def test_encrypt_to_new_name_and_delete_the_original(self):
         n = self.cfg.ransom_combo_files
         for i in range(n):

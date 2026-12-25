@@ -1,5 +1,24 @@
 # Changes
 
+## 0.2.8
+
+- The ransomware shield raised a false alarm on a flatpak application that
+  refreshed several hundred files in its own folder (`~/.var/app/<name>`).
+  What such an application rewrites or deletes in its own folder no longer
+  counts as "one program rewriting many files". Everything outside that
+  folder counts as before, and so do documents that turn into noise inside it.
+- It also stopped a compiler that stores compressed copies of web pages under
+  their original names in its build folder. New files in a folder marked with
+  a `CACHEDIR.TAG` (the common marker for build output and caches) are no
+  longer judged by their name. Files Lguard already knew still count there,
+  and so does deleting documents while writing unreadable files, so the
+  marker is no way around the shield. It is ignored in a home folder itself.
+- A file renamed and deleted within the same moment is now seen as both. The
+  kernel reports the two as one event, and only the rename was counted.
+- Lguard running in a container no longer makes the protection of the host
+  restart: its inventory has the same path as the one of the host and was
+  taken for it.
+
 ## 0.2.7
 
 - The protection no longer stops when a file disappears before Lguard gets

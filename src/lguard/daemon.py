@@ -17,6 +17,7 @@ from __future__ import annotations
 import heapq
 import os
 import queue
+import re
 import select
 import signal
 import subprocess
@@ -80,6 +81,23 @@ def _proc_name(pid: int) -> str:
             return f.read().decode("utf-8", "replace").strip() or f"pid {pid}"
     except Exception:
         return f"pid {pid}"
+
+
+_FLATPAK_SCOPE = re.compile(r"/(?:app-)?flatpak-(.+)-\d+\.scope(?:/|$)")
+
+
+def _flatpak_app(pid: int) -> str:
+    """The flatpak application a process belongs to ("" = none), from the
+    name of its control group. Nothing inside the sandbox is opened."""
+    try:
+        with open(f"/proc/{pid}/cgroup", "rb") as f:
+            m = _FLATPAK_SCOPE.search(f.read(4096).decode("utf-8", "replace"))
+    except OSError:
+        return ""
+    if not m:
+        return ""
+    name = re.sub(r"\\x([0-9a-fA-F]{2})", lambda x: chr(int(x[1], 16)), m[1])      # systemd's escaping
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+", name) else ""
 
 
 class Daemon:
@@ -257,7 +275,7 @@ class Daemon:
                 self._queue(path, proc)
                 if cfg.is_data(path):
                     try:
-                        self.ransom_q.put_nowait((path, proc, pid, "write"))
+                        self.ransom_q.put_nowait((path, proc, pid, "write", _flatpak_app(pid)))
                     except queue.Full:
                         pass
         fan.close()
@@ -300,12 +318,12 @@ class Daemon:
                         self._queue(path, proc)
                         if cfg.is_data(path):
                             try:
-                                self.ransom_q.put_nowait((path, proc, pid, "write"))
+                                self.ransom_q.put_nowait((path, proc, pid, "write", _flatpak_app(pid)))
                             except queue.Full:
                                 pass
                 elif not is_dir and cfg.is_data(path) and filetype.promises_format(path):
                     try:
-                        self.ransom_q.put_nowait((path, _proc_name(pid), pid, what))
+                        self.ransom_q.put_nowait((path, _proc_name(pid), pid, what, _flatpak_app(pid)))
                     except queue.Full:
                         pass
 
@@ -495,12 +513,12 @@ class Daemon:
         last_commit = time.time()
         while not self.stop.is_set():
             try:
-                path, proc, pid, what = self.ransom_q.get(timeout=2)
+                path, proc, pid, what, app = self.ransom_q.get(timeout=2)
             except queue.Empty:
                 path = None
             if path:
                 try:
-                    det.feed(path, proc, pid, what)
+                    det.feed(path, proc, pid, what, app)
                 except Exception as e:
                     log(f"ransom detector error {path}: {e}")
                     self.note_error(e)

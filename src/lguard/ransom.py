@@ -79,6 +79,35 @@ def resume_stopped(index: Index) -> list[str]:
     return done
 
 
+def in_own_folder(path: str, app: str) -> bool:
+    """A flatpak application inside its own folder (~/.var/app/<its name>/)."""
+    return bool(app) and f"/.var/app/{app}/" in path
+
+
+CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
+
+
+def in_tagged_cache(path: str, roots=()) -> bool:
+    """Below a folder marked with a CACHEDIR.TAG: build output and caches
+    that a program can make again (Cargo marks its "target" like this). The
+    top of the user's data and a home folder never count, tag or no tag."""
+    d = os.path.dirname(path)
+    stop = {r.rstrip("/") for r in roots} | {"", "/", "/home", "/root"}
+    while d not in stop and os.path.dirname(d) != "/home":
+        try:
+            fd = os.open(os.path.join(d, "CACHEDIR.TAG"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            d = os.path.dirname(d)
+            continue
+        try:
+            return os.read(fd, len(CACHE_TAG)) == CACHE_TAG
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+    return False
+
+
 class RansomDetector:
     def __init__(self, cfg: Config, index: Index, log=print):
         self.cfg = cfg
@@ -117,7 +146,7 @@ class RansomDetector:
             self.uid_of.pop(proc, None)
 
     # ------------------------------------------------------------------ feed
-    def feed(self, path: str, proc: str, pid: int = 0, what: str = "write"):
+    def feed(self, path: str, proc: str, pid: int = 0, what: str = "write", app: str = ""):
         cfg = self.cfg
         if not cfg.is_data(path) or cfg.is_excluded(path) or cfg.is_soft_excluded(path):
             return
@@ -129,8 +158,14 @@ class RansomDetector:
             uid = _uid_of(pid)
             if uid is not None:
                 self.uid_of[proc] = uid
+        # What a sandboxed application does in its own folder is counted by
+        # content only (signal 1): a launcher unpacking or refreshing the
+        # hundreds of files it keeps there is not an attack, and nothing of
+        # the user's outside that folder is covered by this.
+        own = in_own_folder(path, app)
         if what != "write":
-            self._gone(path, proc, now)
+            if not own:
+                self._gone(path, proc, now)
             return
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME)
@@ -141,7 +176,12 @@ class RansomDetector:
         finally:
             os.close(fd)
 
-        if filetype.looks_encrypted(path, head):
+        # A compiler stores compressed copies under the names of the originals
+        # in its build folder ("4f9a....txt" holding brotli). Only NEW files are
+        # let through there: one the inventory knows, turned into noise, counts
+        # everywhere, and so does deleting documents while writing new ones.
+        if filetype.looks_encrypted(path, head) and not (
+                self.index.get(path) is None and in_tagged_cache(path, cfg.data_paths)):
             self.suspects.append((now, path, proc))
             self.index.event("ransom_suspect", f"{proc}: {path}")
         while self.suspects and self.suspects[0][0] < now - cfg.ransom_window_s:
@@ -155,7 +195,7 @@ class RansomDetector:
         # Random-looking content from one program. Plain rewrites do not
         # count: unpacking archives, git checkouts, builds and package
         # installs rewrite thousands of files with ordinary content.
-        if not proc or self._ignored(proc) or not filetype.looks_random(head):
+        if not proc or own or self._ignored(proc) or not filetype.looks_random(head):
             return
         w = cfg.ransom_rewrite_window_s
         if self.index.get(path) is not None:            # an existing file, rewritten

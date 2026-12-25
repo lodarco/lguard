@@ -14,7 +14,7 @@ import unittest
 import util
 from util import FakeClamd, sandbox, tmpdir, write
 
-from lguard import config, daemon, fanotify, index as index_mod, notify, scanner as scanner_mod
+from lguard import config, daemon, fanotify, index as index_mod, notify, scanner as scanner_mod, vault
 from lguard.fanotify import Fanotify
 from lguard.index import FileRow, Index
 from lguard.scanner import Scanner, _digest
@@ -97,6 +97,35 @@ class OwnInventory(unittest.TestCase):
         self.assertTrue(fan.is_protected("/x/index.db", None))
         self.assertTrue(fan.is_protected("/somewhere/else", os.stat(f)))       # same file under another name
         self.assertFalse(fan.is_protected("/x/other", os.stat(write(os.path.join(d, "other")))))
+
+    def test_an_inventory_of_the_same_name_in_a_container_is_not_ours(self):
+        """Lguard inside a container has an inventory under the same path; its
+        events were taken for ours, each left a descriptor open, and after 32
+        of them the service restarted itself."""
+        fan = Fanotify.__new__(Fanotify)
+        d = tmpdir()
+        ours, theirs = write(os.path.join(d, "index.db")), write(os.path.join(d, "container", "index.db"))
+        fan._protected_paths, fan._protected_inodes = {ours}, set()
+        self.assertFalse(fan.is_protected(ours, os.stat(theirs)))              # same name, another file
+        self.assertTrue(fan.is_protected(ours, os.stat(ours)))                 # ours, not known by number yet
+        self.assertIn((os.stat(ours).st_dev, os.stat(ours).st_ino), fan._protected_inodes)
+        gone = os.stat(theirs)
+        os.unlink(ours)
+        self.assertTrue(fan.is_protected(ours, gone))                          # cannot tell: keep it
+
+    def test_flatpak_application_of_a_process(self):
+        import io
+        from unittest import mock
+        from lguard import daemon
+        def app(line):
+            with mock.patch("builtins.open", lambda *a, **k: io.BytesIO(line)):
+                return daemon._flatpak_app(1)
+        base = b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+        self.assertEqual(app(base + b"app-flatpak-org.example.Launcher-4242.scope\n"), "org.example.Launcher")
+        self.assertEqual(app(base + b"app-flatpak-org.example.My\\x2dApp-7.scope\n"), "org.example.My-App")
+        self.assertEqual(app(base + b"app-gnome-org.example.Launcher-4242.scope\n"), "")
+        self.assertEqual(app(base + b"app-flatpak-..-1.scope\n"), "")
+        self.assertEqual(daemon._flatpak_app(0), "")
 
     def test_own_state_is_excluded_whatever_the_settings_say(self):
         cfg = config.Config()
@@ -418,6 +447,90 @@ class VanishedFile(unittest.TestCase):
         self.assertFalse(th.is_alive())
         self.assertIsNone(d.fatal)
         self.assertEqual(got, [path])
+
+
+class EventsReachTheShield(unittest.TestCase):
+    """The whole way of an event, from the kernel's side of the service to the
+    ransomware detector: listener, rename events, the queue between the
+    threads and the thread that reads it. A change of what the queue carries
+    on one side only stopped the service at the first written document."""
+
+    def _daemon(self, top, cfg):
+        old = daemon.INDEX_PATH
+        daemon.INDEX_PATH = os.path.join(top, "index.db")
+        self.addCleanup(setattr, daemon, "INDEX_PATH", old)
+        d = daemon.Daemon(cfg, vault.Vault(b"k" * 32))
+        d._queue = lambda *a, **k: None
+        d.own_pids = set()                      # here the test itself is the program that writes
+        fed = []
+
+        class Det:
+            def __init__(self, *a, **k): pass
+            def feed(self, path, proc, pid=0, what="write", app=""): fed.append((os.path.basename(path), pid, what, app))
+        for name, v in (("RansomDetector", Det), ("_flatpak_app", lambda pid: "org.example.App")):
+            self.addCleanup(setattr, daemon, name, getattr(daemon, name))
+            setattr(daemon, name, v)
+        return d, fed
+
+    def _until(self, fed, n):
+        end = time.time() + 10
+        while len(fed) < n and time.time() < end:
+            time.sleep(0.05)
+
+    def test_renames_and_deletes(self):
+        top, cfg, idx = sandbox()
+        idx.close()
+        d, fed = self._daemon(top, cfg)
+        doc = write(os.path.join(top, "home", "a.docx"), b"x")
+        events = [[("moved_to", doc, 71, False), ("delete", os.path.join(top, "home", "b.docx"), 72, False)]]
+
+        class Names:
+            fd = -1
+            def read(self): return events.pop() if events else []
+
+        class Poll:
+            def register(self, *a): pass
+            def poll(self, _ms): time.sleep(0.02); return bool(events)
+        self.addCleanup(setattr, daemon, "select", daemon.select)
+        daemon.select, d.names = _With(select, poll=Poll), Names()
+        for f in (d.names_reader, d.ransom):
+            d._thread(f, f.__name__).start()
+        self._until(fed, 2)
+        d.stop.set()
+        for th in d.threads:
+            th.join(10)
+        self.assertIsNone(d.fatal)
+        self.assertEqual(fed, [("a.docx", 71, "write", "org.example.App"), ("b.docx", 72, "delete", "org.example.App")])
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root: watches a real filesystem")
+    def test_with_the_real_kernel(self):
+        top, cfg, idx = sandbox()
+        idx.close()
+        disk = os.path.join(top, "home")
+        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=8m", "tmpfs", disk], check=True)
+        self.addCleanup(subprocess.run, ["umount", "-l", disk])
+        d, fed = self._daemon(top, cfg)
+        self.addCleanup(setattr, daemon, "roots", daemon.roots)
+        daemon.roots = lambda _cfg: [disk]
+        d._thread(d.reader, "reader").start()
+        end = time.time() + 10
+        while disk not in d.watched and time.time() < end:
+            time.sleep(0.05)
+        d._thread(d.names_reader, "names").start() if d.names is not None and not any(t.name == "names" for t in d.threads) else None
+        d._thread(d.ransom, "ransom").start()
+        write(os.path.join(disk, "one.docx"), b"x" * 100)
+        self._until(fed, 1)
+        os.rename(os.path.join(disk, "one.docx"), os.path.join(disk, "two.docx"))
+        os.unlink(os.path.join(disk, "two.docx"))
+        self._until(fed, 4)
+        d.stop.set()
+        for th in d.threads:
+            th.join(10)
+        self.assertIsNone(d.fatal)
+        me = os.getpid()
+        self.assertIn(("one.docx", me, "write", "org.example.App"), fed)
+        if d.names is not None:
+            self.assertIn(("two.docx", me, "delete", "org.example.App"), fed)
 
 
 class _With:

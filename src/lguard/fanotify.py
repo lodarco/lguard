@@ -106,8 +106,26 @@ class Fanotify:
                     break
 
     def is_protected(self, path: str | None, st: os.stat_result | None) -> bool:
-        return (path in self._protected_paths
-                or (st is not None and (st.st_dev, st.st_ino) in self._protected_inodes))
+        """Is this event about one of the protected files themselves?
+
+        The name alone does not tell: a container with Lguard inside has an
+        inventory of its own, and its events carry the same name as seen from
+        in there. Taken for ours, every one of them left a descriptor open
+        here, until the service restarted itself."""
+        if st is not None and (st.st_dev, st.st_ino) in self._protected_inodes:
+            return True
+        if path not in self._protected_paths:
+            return False
+        if st is None:
+            return True                         # cannot tell: keep it, that is always safe
+        try:
+            real = os.stat(path)                # looks at the name only, opens nothing
+        except OSError:
+            return True
+        if (real.st_dev, real.st_ino) != (st.st_dev, st.st_ino):
+            return False                        # the same name in somebody else's file tree
+        self._protected_inodes.add((st.st_dev, st.st_ino))      # ours, created a moment ago
+        return True
 
     def mark(self, path: str) -> str:
         """Watch the filesystem containing `path` (falls back to the mount
@@ -270,9 +288,11 @@ class DirEvents:
                     d = self._dir_path(fsid, handle, fds)
                     if d and name and not d.endswith(" (deleted)"):
                         path = os.path.join(d, name.decode("utf-8", "surrogateescape"))
-                        what = ("moved_to" if mask & FAN_MOVED_TO else
-                                "moved_from" if mask & FAN_MOVED_FROM else "delete")
-                        yield what, path, pid, bool(mask & FAN_ONDIR)
+                        # Quick changes to one name arrive as ONE event with
+                        # several bits (moved here and deleted at once).
+                        for bit, what in ((FAN_MOVED_TO, "moved_to"), (FAN_MOVED_FROM, "moved_from"), (FAN_DELETE, "delete")):
+                            if mask & bit:
+                                yield what, path, pid, bool(mask & FAN_ONDIR)
                 info += ilen
 
     def close(self):
